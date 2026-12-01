@@ -9,8 +9,14 @@ UI on every platform:
 | iOS | Same Flutter app (WKWebView) |
 | Web | The bundled web app as a static site (`tool/build_web.sh`) |
 
-The original web project (`../Password Manager`) is the source of truth and is **only read** —
-this project never writes to it.
+The original web project ([adarshkdl/vaultkey-web](https://github.com/adarshkdl/vaultkey-web),
+checked out next to this one as `../Password Manager`) is the source of truth and is **only read** —
+this project never writes to it. To set up both side by side:
+
+```
+git clone https://github.com/adarshkdl/vaultkey-app.git "VaultKey App"
+git clone https://github.com/adarshkdl/vaultkey-web.git "Password Manager"
+```
 
 ## Layout
 
