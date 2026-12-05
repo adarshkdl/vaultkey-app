@@ -790,10 +790,12 @@ function renderChevron(isExpanded) {
 
 // ── data/demo-items.js ────────────────────────────────────────────────────
 /**
- * The demo vault shown on first run and restored by "Reset demo" (all data fictional).
+ * The sample entries earlier versions put in every new vault (all data fictional). They are no
+ * longer added; this list is kept only so loadState() can remove any that are still unchanged on a
+ * device (see removeUntouchedSampleItems in core/storage.js).
  */
 
-const DEFAULT_ITEMS = [
+const LEGACY_SAMPLE_ITEMS = [
   // 1. Mail Accounts — Gmail (3), Outlook (1) & Proton Mail (1)
   {
     id: 'demo-mail-gmail-personal',
@@ -1236,7 +1238,7 @@ const DEFAULT_ITEMS = [
 ];
 
 // ID Proofs (demo numbers are fictional)
-DEFAULT_ITEMS.push(
+LEGACY_SAMPLE_ITEMS.push(
   {
     id: 'demo-id-aadhaar', type: 'id', category: 'ID Proofs', group: 'Government IDs', title: 'Aadhaar Card',
     docType: 'aadhaar', docNumber: '999988887777', nameOnDoc: 'ALEX RIVERA', dob: '1994-08-17',
@@ -1276,7 +1278,7 @@ DEFAULT_ITEMS.push(
 );
 
 // App Accounts (demo credentials are fictional)
-DEFAULT_ITEMS.push(
+LEGACY_SAMPLE_ITEMS.push(
   {
     id: 'demo-app-swiggy', type: 'app', category: 'App Accounts', group: 'Food & Shopping', title: 'Swiggy',
     appPlatform: 'both', appMethod: 'otp', appLogin: '+91 98765 43210', appPassword: '', appPin: '',
@@ -1332,7 +1334,7 @@ const OFFICE_DEMO_IDS = new Set([
   'demo-app-teams'
 ]);
 
-DEFAULT_ITEMS.forEach((item) => {
+LEGACY_SAMPLE_ITEMS.forEach((item) => {
   item.scope = OFFICE_DEMO_IDS.has(item.id) ? 'office' : 'personal';
 });
 
@@ -1455,7 +1457,11 @@ const fieldCategory = document.getElementById('field-category');
 
 const fieldGroup = document.getElementById('field-group');
 
-const existingGroupsList = document.getElementById('existing-groups-list');
+const fieldCategoryBtn = document.getElementById('field-category-btn');
+
+const fieldCategoryIcon = document.getElementById('field-category-icon');
+
+const fieldCategoryLabel = document.getElementById('field-category-label');
 
 const groupChipsWrapper = document.getElementById('group-chips-wrapper');
 
@@ -1679,6 +1685,9 @@ const deleteModal = document.getElementById('delete-modal');
 const deleteItemName = document.getElementById('delete-item-name');
 
 const confirmDeleteBtn = document.getElementById('confirm-delete-btn');
+
+// Backup & Restore Modal (wired in ui/backup.js)
+const backupModal = document.getElementById('backup-modal');
 
 // Toast Elements
 const toastEl = document.getElementById('toast');
@@ -2030,22 +2039,40 @@ function buildGroups(filteredItems) {
  */
 
 
+/** JSON with sorted keys, so two items compare equal regardless of property order. */
+function canonicalItemJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalItemJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalItemJson(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * Removes the sample entries older versions added to new vaults, but only those still exactly as
+ * shipped — anything the user added or edited is kept. Returns true if something was removed.
+ */
+function removeUntouchedSampleItems() {
+  const samples = new Map(LEGACY_SAMPLE_ITEMS.map((item) => [item.id, canonicalItemJson(item)]));
+  const kept = items.filter((item) => !(item && samples.has(item.id) && samples.get(item.id) === canonicalItemJson(item)));
+  if (kept.length === items.length) return false;
+  setItems(kept);
+  return true;
+}
+
 function loadState() {
+  setItems([]);
   try {
     const raw = localStorage.getItem(STORAGE_ITEMS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        setItems(parsed);
-      }
+      if (Array.isArray(parsed)) setItems(parsed);
     }
   } catch (err) {
     setItems([]);
   }
 
-  if (!items || items.length === 0) {
-    setItems(DEFAULT_ITEMS.map((item) => ({ ...item })));
-  }
+  if (removeUntouchedSampleItems()) saveItems();
 
   try {
     const savedScope = localStorage.getItem(STORAGE_SCOPE_KEY);
@@ -2126,6 +2153,108 @@ function saveViewMode() {
   }
 }
 
+// ── core/backup-file.js ───────────────────────────────────────────────────
+/**
+ * Encrypted backup files (Web Crypto). The vault is encrypted with AES-GCM 256 using a key derived
+ * from the user's backup passphrase by PBKDF2-SHA-256. Nothing about the passphrase or key is kept;
+ * the same passphrase is needed to restore the file.
+ *
+ * File contents (JSON):
+ *   { format: 'vaultkey-backup', version: 1, createdAt, itemCount,
+ *     kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations, salt },
+ *     cipher: { name: 'AES-GCM', iv }, data }            (salt / iv / data are base64)
+ * itemCount and createdAt are shown before the passphrase is entered; they are not secret.
+ */
+
+const BACKUP_FILE_FORMAT = 'vaultkey-backup';
+
+const BACKUP_FILE_EXTENSION = '.vkbackup';
+
+const BACKUP_MIN_PASSPHRASE = 8;
+
+const BACKUP_KDF_ITERATIONS = 600000;
+
+const backupTextEncoder = new TextEncoder();
+
+const backupTextDecoder = new TextDecoder();
+
+function bytesToBase64(bytes) {
+  const arr = new Uint8Array(bytes);
+  let binary = '';
+  for (let i = 0; i < arr.length; i += 0x8000) {
+    binary += String.fromCharCode.apply(null, arr.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64) {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+/** Web Crypto needs a secure context (https, file:// or the app's WebView). */
+function backupCryptoAvailable() {
+  return Boolean(window.crypto && window.crypto.subtle);
+}
+
+async function deriveBackupKey(passphrase, salt, iterations) {
+  const base = await crypto.subtle.importKey('raw', backupTextEncoder.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations },
+    base,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+/** Encrypts { items, ... } and returns the backup file's text. */
+async function createBackupFile(payload, passphrase) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveBackupKey(passphrase, salt, BACKUP_KDF_ITERATIONS);
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, backupTextEncoder.encode(JSON.stringify(payload)));
+  return JSON.stringify({
+    format: BACKUP_FILE_FORMAT,
+    version: 1,
+    createdAt: new Date().toISOString(),
+    itemCount: payload.items.length,
+    kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: BACKUP_KDF_ITERATIONS, salt: bytesToBase64(salt) },
+    cipher: { name: 'AES-GCM', iv: bytesToBase64(iv) },
+    data: bytesToBase64(data)
+  });
+}
+
+/** Parses and sanity-checks a backup file's text. Throws if it is not a VaultKey backup. */
+function parseBackupFile(text) {
+  let env;
+  try {
+    env = JSON.parse(text);
+  } catch (err) {
+    env = null;
+  }
+  const iterations = env && env.kdf && env.kdf.iterations;
+  const ok = env && env.format === BACKUP_FILE_FORMAT && env.version === 1 &&
+    env.cipher && typeof env.cipher.iv === 'string' && typeof env.data === 'string' &&
+    typeof env.kdf.salt === 'string' && Number.isInteger(iterations) &&
+    iterations >= 10000 && iterations <= 10000000;
+  if (!ok) throw new Error('This is not a VaultKey backup file.');
+  return env;
+}
+
+/** Decrypts a parsed backup. Returns the payload, or null if the passphrase is wrong. */
+async function openBackupFile(env, passphrase) {
+  try {
+    const key = await deriveBackupKey(passphrase, base64ToBytes(env.kdf.salt), env.kdf.iterations);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64ToBytes(env.cipher.iv) }, key, base64ToBytes(env.data));
+    return JSON.parse(backupTextDecoder.decode(plain));
+  } catch (err) {
+    return null;
+  }
+}
+
 // ── ui/feedback.js ────────────────────────────────────────────────────────
 /**
  * Toasts, clipboard, modals and the mobile sidebar.
@@ -2187,14 +2316,174 @@ function closeModal(modal) {
   modal.classList.add('hidden');
   modal.classList.remove('flex');
   if (modal === deleteModal) setPendingDeleteId(null);
-  const anyOpen = [itemModal, generatorModal, deleteModal].some((m) => !m.classList.contains('hidden'));
+  // Backup passphrases never stay in the page after the dialog closes.
+  if (modal === backupModal) modal.querySelectorAll('input').forEach((input) => { input.value = ''; });
+  const anyOpen = [itemModal, generatorModal, deleteModal, backupModal].some((m) => !m.classList.contains('hidden'));
   if (!anyOpen) document.body.classList.remove('overflow-hidden');
 }
 
 function closeAllModals() {
-  [itemModal, generatorModal, deleteModal].forEach((modal) => {
+  [itemModal, generatorModal, deleteModal, backupModal].forEach((modal) => {
     if (!modal.classList.contains('hidden')) closeModal(modal);
   });
+}
+
+// ── ui/picker-sheet.js ────────────────────────────────────────────────────
+/**
+ * Bottom sheet picker (a centred dialog on wider screens), used by the item form for Category and
+ * Group Name. One sheet (#picker-sheet) is reused: openPickerSheet() fills it with options.
+ *
+ * Option: { value, label, iconHtml?, hint?, section?, selected?, test?(query) }  — `test` lets an
+ * option match searches its label doesn't contain (e.g. "sbi" → State Bank of India).
+ * With `search`, the sheet has a search box; with `allowCustom`, typing something that is not in
+ * the list offers a "Use "…"" row, so a new value can be entered.
+ */
+
+
+const pickerSheet = document.getElementById('picker-sheet');
+
+const pickerTitle = document.getElementById('picker-sheet-title');
+
+const pickerSearchWrap = document.getElementById('picker-search-wrap');
+
+const pickerSearch = document.getElementById('picker-search');
+
+const pickerList = document.getElementById('picker-list');
+
+const PICKER_CHECK_ICON = '<svg class="w-5 h-5 text-indigo-600 shrink-0" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>';
+
+const PICKER_PLUS_ICON = '<span class="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" /></svg></span>';
+
+let pickerConfig = null;
+
+let pickerRows = []; // what the list currently shows, indexed by data-pick-index
+
+const pickerKey = (s) => String(s || '').trim().toLowerCase();
+
+function isPickerSheetOpen() {
+  return !pickerSheet.classList.contains('hidden');
+}
+
+function renderPickerList() {
+  const query = pickerConfig.search ? pickerSearch.value.trim() : '';
+  const q = pickerKey(query);
+  const matches = q
+    ? pickerConfig.options.filter((o) => pickerKey(o.label).includes(q) || (o.test && o.test(query)))
+    : pickerConfig.options;
+
+  pickerRows = [];
+  if (pickerConfig.allowCustom && q && !pickerConfig.options.some((o) => pickerKey(o.value) === q)) {
+    pickerRows.push({ value: query, label: `Use "${query}"`, iconHtml: PICKER_PLUS_ICON, hint: pickerConfig.customHint || '' });
+  }
+  pickerRows.push(...matches);
+
+  if (pickerRows.length === 0) {
+    pickerList.innerHTML = `<p class="px-3 py-8 text-center text-sm text-slate-500">${escapeHtml(
+      q ? 'No matches.' : (pickerConfig.emptyText || 'Nothing to choose from yet.')
+    )}</p>`;
+    return;
+  }
+
+  let lastSection = null;
+  pickerList.innerHTML = pickerRows
+    .map((row, index) => {
+      let header = '';
+      if (row.section && row.section !== lastSection) {
+        header = `<p class="px-3 pt-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">${escapeHtml(row.section)}</p>`;
+      }
+      lastSection = row.section || lastSection;
+      const selected = Boolean(row.selected);
+      return `${header}<button type="button" role="option" aria-selected="${selected}" data-pick-index="${index}" class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors ${
+        selected ? 'bg-indigo-50' : 'hover:bg-slate-50 active:bg-slate-100'
+      }">
+        <span class="w-8 h-8 shrink-0 flex items-center justify-center">${row.iconHtml || ''}</span>
+        <span class="flex-1 min-w-0">
+          <span class="block text-[15px] sm:text-sm font-semibold truncate ${selected ? 'text-indigo-700' : 'text-slate-800'}">${escapeHtml(row.label)}</span>
+          ${row.hint ? `<span class="block text-xs text-slate-500 truncate">${escapeHtml(row.hint)}</span>` : ''}
+        </span>
+        ${selected ? PICKER_CHECK_ICON : ''}
+      </button>`;
+    })
+    .join('');
+}
+
+/**
+ * Opens the sheet. config: { title, options, onPick(value), search?: { placeholder },
+ * allowCustom?, customHint?, emptyText?, initialQuery?, returnFocus? (element), focusSearch? }
+ */
+function openPickerSheet(config) {
+  pickerConfig = config;
+  pickerTitle.textContent = config.title;
+  pickerSearchWrap.classList.toggle('hidden', !config.search);
+  pickerSearch.value = config.initialQuery || '';
+  pickerSearch.placeholder = (config.search && config.search.placeholder) || 'Search';
+  renderPickerList();
+
+  pickerSheet.classList.remove('hidden');
+  pickerSheet.classList.add('flex');
+  pickerList.scrollTop = 0;
+  if (config.search && config.focusSearch) {
+    setTimeout(() => pickerSearch.focus(), 60);
+  } else {
+    // Bring the current choice into view in long lists
+    const current = pickerList.querySelector('[aria-selected="true"]');
+    if (current) current.scrollIntoView({ block: 'center' });
+  }
+}
+
+function closePickerSheet() {
+  if (!isPickerSheetOpen()) return;
+  pickerSheet.classList.add('hidden');
+  pickerSheet.classList.remove('flex');
+  const returnFocus = pickerConfig && pickerConfig.returnFocus;
+  pickerConfig = null;
+  pickerRows = [];
+  const touchScreen = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  if (returnFocus && !touchScreen) returnFocus.focus();
+}
+
+function pickPickerRow(row) {
+  const onPick = pickerConfig.onPick;
+  closePickerSheet();
+  onPick(row.value);
+}
+
+function bindPickerSheet() {
+  pickerList.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-pick-index]');
+    if (!btn || !pickerConfig) return;
+    const row = pickerRows[Number(btn.dataset.pickIndex)];
+    if (row) pickPickerRow(row);
+  });
+
+  pickerSearch.addEventListener('input', () => {
+    if (pickerConfig) renderPickerList();
+  });
+
+  pickerSearch.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !pickerConfig) return;
+    e.preventDefault();
+    const q = pickerKey(pickerSearch.value);
+    if (!q) return;
+    // Enter picks an exact match, otherwise the "Use …" row or the first match
+    const exact = pickerConfig.options.find((o) => pickerKey(o.label) === q);
+    const row = exact || pickerRows[0];
+    if (row) pickPickerRow(row);
+  });
+
+  pickerSheet.addEventListener('click', (e) => {
+    if (e.target === pickerSheet || e.target.closest('[data-picker-close]')) closePickerSheet();
+  });
+
+  // Escape (and the phone app's back button, which sends Escape) closes only the sheet, not the
+  // form underneath. Capture on window runs before the document-level handler in events.js.
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isPickerSheetOpen()) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      closePickerSheet();
+    }
+  }, true);
 }
 
 // ── ui/theme.js ───────────────────────────────────────────────────────────
@@ -3393,10 +3682,95 @@ function resetGroupForCategoryChange() {
   }
 }
 
+/** Every Group Name option for the current category (set by populateGroupSuggestions). */
+let groupPickerOptions = [];
+
+const GROUP_GENERIC_ICON = '<span class="w-8 h-8 rounded-lg bg-slate-100 text-slate-500 flex items-center justify-center"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" /></svg></span>';
+
+/** Shows the chosen category (icon + name) on the Category field. */
+function syncCategoryButton() {
+  const category = fieldCategory.value;
+  fieldCategoryLabel.textContent = category;
+  fieldCategoryIcon.innerHTML = renderCategoryIcon(category, 'w-6 h-6');
+}
+
+/** Category bottom sheet. Picking a different category fires 'change' on the hidden select. */
+function openCategoryPicker() {
+  const current = fieldCategory.value;
+  openPickerSheet({
+    title: 'Choose category',
+    options: Array.from(fieldCategory.options).map((o) => ({
+      value: o.value,
+      label: o.textContent.trim(),
+      iconHtml: renderCategoryIcon(o.value, 'w-8 h-8'),
+      selected: o.value === current
+    })),
+    returnFocus: fieldCategoryBtn,
+    onPick: (value) => {
+      if (value === fieldCategory.value) return;
+      fieldCategory.value = value;
+      fieldCategory.dispatchEvent(new Event('change'));
+    }
+  });
+}
+
+/**
+ * Group Name bottom sheet: your groups for this category, then popular ones, plus a search box
+ * where a new group name can be typed. Picking fires 'input' on the field (URL auto-fill).
+ */
+function openGroupPicker(initialQuery = '', forceSearchFocus = false) {
+  const category = fieldCategory.value;
+  const current = fieldGroup.value.trim();
+  const currentKey = normalizeKey(current);
+  const brandIdOf = (name) => (getBrand(category, { group: name }) || {}).id;
+  const options = groupPickerOptions.map((g) => {
+    const brandId = brandIdOf(g.name);
+    return {
+    value: g.name,
+    // Short names and nicknames find the brand too: "sbi", "fb", "insta"…
+    test: brandId ? (query) => brandIdOf(query) === brandId : null,
+    label: g.name,
+    iconHtml: g.src
+      ? `<span class="w-8 h-8 rounded-lg bg-white border border-slate-200 p-1 flex items-center justify-center"><img loading="lazy" decoding="async" src="${g.src}" alt="" class="w-full h-full object-contain" draggable="false" /></span>`
+      : GROUP_GENERIC_ICON,
+    section: g.existing ? 'Your groups' : `Popular ${category}`,
+    selected: Boolean(currentKey) && normalizeKey(g.name) === currentKey
+    };
+  });
+  if (current && !options.some((o) => o.selected)) {
+    options.unshift({ value: current, label: current, iconHtml: GROUP_GENERIC_ICON, section: 'Your groups', selected: true });
+  }
+  const touchScreen = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  openPickerSheet({
+    title: 'Group name',
+    search: { placeholder: 'Search or type a new group name' },
+    allowCustom: true,
+    customHint: 'New group',
+    emptyText: 'Type a group name above, e.g. Home WiFi or Office Servers.',
+    initialQuery,
+    // Open the keyboard straight away only when typing is the way to go (or there is a keyboard)
+    focusSearch: forceSearchFocus || !touchScreen || options.length === 0 || Boolean(initialQuery),
+    options,
+    returnFocus: fieldGroup,
+    onPick: (value) => {
+      fieldGroup.value = value;
+      fieldGroup.dispatchEvent(new Event('input'));
+    }
+  });
+}
+
 // Categories where a group is usually the brand itself, so brands make good group suggestions
 const GROUP_SUGGESTION_CATEGORIES = ['Social Media', 'Mail Accounts', 'Banking / Finance', 'Web Logins', 'App Accounts'];
 
 const GROUP_CHIP_LIMIT = 14;
+
+// How the group is chosen. Chips: quick-pick buttons (+ "New group", which opens the Group Name
+// sheet). Field: the Group Name box that opens the sheet. At least one must be true.
+const SHOW_GROUP_CHIPS = true;
+
+const SHOW_GROUP_FIELD = false;
+
+const GROUP_CHIP_CHECK = '<svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>';
 
 /**
  * Group Name quick-pick: your existing groups first, then popular brands for the category
@@ -3404,6 +3778,7 @@ const GROUP_CHIP_LIMIT = 14;
  */
 function populateGroupSuggestions() {
   const category = fieldCategory.value;
+  syncCategoryButton();
   const seen = new Set();
   const names = [];
   items
@@ -3431,37 +3806,57 @@ function populateGroupSuggestions() {
     }),
     ...suggestions
   ];
+  // A new group typed in the sheet isn't in the list yet: show it first so it can be seen as chosen
+  const currentGroup = fieldGroup.value.trim();
+  const currentKey = normalizeKey(currentGroup);
+  if (currentKey && !all.some((g) => normalizeKey(g.name) === currentKey)) {
+    const brand = getBrand(category, { group: currentGroup });
+    all.unshift({ name: currentGroup, src: brand ? brand.src : '', existing: true });
+  }
 
-  // Typing in the Group Name box suggests every option, not just the visible chips
-  existingGroupsList.innerHTML = all.map((g) => `<option value="${escapeHtml(g.name)}"></option>`).join('');
+  // The Group Name sheet lists every option, not just the visible chips
+  groupPickerOptions = all;
 
-  if (all.length === 0) {
+  document.getElementById('group-field-wrap').classList.toggle('hidden', !SHOW_GROUP_FIELD);
+  document.getElementById('category-group-row').classList.toggle('sm:grid-cols-2', SHOW_GROUP_FIELD);
+  document.getElementById('group-chips-heading').classList.toggle('hidden', SHOW_GROUP_FIELD);
+
+  // Without the Group Name field the chips are the only way to choose, so they always show
+  // (with "New group" even when there are no suggestions).
+  if (!SHOW_GROUP_CHIPS || (all.length === 0 && SHOW_GROUP_FIELD)) {
     groupChipsWrapper.classList.add('hidden');
     groupChips.innerHTML = '';
     return;
   }
 
   const limit = Math.max(GROUP_CHIP_LIMIT, names.length);
-  const visible = showAllGroupChips ? all : all.slice(0, limit);
+  let visible = showAllGroupChips ? all : all.slice(0, limit);
+  const selected = currentKey ? all.find((g) => normalizeKey(g.name) === currentKey) : null;
+  if (selected && !visible.includes(selected)) visible = [...visible, selected];
   const hiddenCount = all.length - visible.length;
 
   groupChipsWrapper.classList.remove('hidden');
-  groupChipsLabel.textContent = names.length
-    ? (suggestions.length ? `Pick a group — yours first, then popular ${category}:` : `Quick-pick existing ${category} group:`)
-    : `Popular ${category} groups:`;
+  if (names.length && suggestions.length) groupChipsLabel.textContent = `Pick a group — yours first, then popular ${category}:`;
+  else if (names.length) groupChipsLabel.textContent = `Your ${category} groups:`;
+  else if (suggestions.length) groupChipsLabel.textContent = `Popular ${category} groups:`;
+  else groupChipsLabel.textContent = 'Tap New group to name one, e.g. Home WiFi or Office Servers.';
   groupChips.innerHTML =
     visible
       .map((g) => {
-        const cls = g.existing
-          ? 'bg-slate-100 border-slate-200 text-slate-700'
-          : 'bg-white border-dashed border-slate-300 text-slate-600';
-        const logo = g.src ? `<img loading="lazy" decoding="async" src="${g.src}" alt="" class="w-4 h-4 rounded-[4px] shrink-0" draggable="false" />` : '';
-        return `<button type="button" data-pick-group="${escapeHtml(g.name)}" title="${g.existing ? 'Your group' : 'Suggested'}" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${cls} hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 text-xs font-medium transition-colors">${logo}${escapeHtml(g.name)}</button>`;
+        const isSelected = g === selected;
+        const cls = isSelected
+          ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+          : g.existing
+            ? 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200'
+            : 'bg-white border-dashed border-slate-300 text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200';
+        const logo = g.src ? `<img loading="lazy" decoding="async" src="${g.src}" alt="" class="w-4 h-4 rounded-[4px] shrink-0 ${isSelected ? 'bg-white' : ''}" draggable="false" />` : '';
+        return `<button type="button" data-pick-group="${escapeHtml(g.name)}" aria-pressed="${isSelected}" title="${g.existing ? 'Your group' : 'Suggested'}" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-lg border ${cls} text-xs font-medium transition-colors">${isSelected ? GROUP_CHIP_CHECK : ''}${logo}${escapeHtml(g.name)}</button>`;
       })
       .join('') +
     (hiddenCount > 0
-      ? `<button type="button" data-more-groups class="px-2.5 py-1 rounded-lg text-xs font-semibold text-indigo-600 hover:bg-indigo-50 transition-colors">+${hiddenCount} more</button>`
-      : '');
+      ? `<button type="button" data-more-groups class="px-2.5 py-1.5 sm:py-1 rounded-lg text-xs font-semibold text-indigo-600 hover:bg-indigo-50 transition-colors">+${hiddenCount} more</button>`
+      : '') +
+    `<button type="button" data-new-group class="inline-flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-xs font-semibold transition-colors"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" /></svg>New group</button>`;
 }
 
 function syncWifiSecurityRequirement() {
@@ -3619,7 +4014,10 @@ function openAddItemModal(presets = {}) {
   setFormItemType(type, false);
   populateGroupSuggestions();
   openModal(itemModal);
-  setTimeout(() => (presets.group ? fieldTitle : fieldGroup).focus(), 50);
+  // Focus the first field for keyboard users only. On touch screens focusing would pop up the
+  // keyboard and the group suggestion list before the user has tapped anything.
+  const touchScreen = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  if (!touchScreen) setTimeout(() => (presets.group || !SHOW_GROUP_FIELD ? fieldTitle : fieldGroup).focus(), 50);
 }
 
 function openEditItemModal(item) {
@@ -3730,7 +4128,11 @@ function handleItemFormSubmit(e) {
     title = [bankName, fieldAcctType.value].filter(Boolean).join(' ');
   }
 
-  if (!group) return showFormError('Please enter a group name (e.g., Gmail, ATM Cards, Home WiFi).');
+  if (!group) {
+    return showFormError(SHOW_GROUP_FIELD
+      ? 'Please enter a group name (e.g., Gmail, ATM Cards, Home WiFi).'
+      : 'Please pick a group, or tap New group to name one (e.g., Gmail, ATM Cards, Home WiFi).');
+  }
   if (!title) return showFormError(`Please enter a ${TYPE_TITLE_META[type].label.toLowerCase()}.`);
 
   // Reuse the existing group's spelling so "gmail" joins the "Gmail" group
@@ -3963,6 +4365,341 @@ function ensureAtLeastOneOption(changedCheckbox) {
   refreshGenerator();
 }
 
+// ── ui/backup.js ──────────────────────────────────────────────────────────
+/**
+ * Backup & Restore: exports the vault as an encrypted backup file and restores the vault from one.
+ *
+ * In a browser the file is downloaded / chosen with a normal file input. Inside the VaultKey phone
+ * app, the app adds a `VaultKeyFiles` channel: 'save' (system save dialog), 'share' (share sheet)
+ * and 'pick' (file picker). Requests are { id, op, ... } JSON; the app answers by calling
+ * window.__vaultKeyFilesReply(id, { ok, result } | { ok: false, message }).
+ */
+
+
+const BACKUP_MAX_FILE_BYTES = 20 * 1024 * 1024;
+
+const backupEl = (id) => document.getElementById(id);
+
+let backupBusy = false;
+
+let restoreEnvelope = null; // parsed backup file waiting for its passphrase
+
+let restorePayload = null; // decrypted backup waiting for "Replace vault"
+
+// ---- Phone app bridge -------------------------------------------------------------------------
+
+let nativeFilesSeq = 0;
+
+const nativeFilesPending = new Map();
+
+function hasNativeFiles() {
+  return Boolean(window.VaultKeyFiles && typeof window.VaultKeyFiles.postMessage === 'function');
+}
+
+window.__vaultKeyFilesReply = (id, reply) => {
+  const pending = nativeFilesPending.get(id);
+  if (!pending) return;
+  nativeFilesPending.delete(id);
+  if (reply && reply.ok) pending.resolve(reply.result);
+  else pending.reject(new Error((reply && reply.message) || 'The app could not complete this.'));
+};
+
+function callNativeFiles(op, args) {
+  return new Promise((resolve, reject) => {
+    nativeFilesSeq += 1;
+    const id = `f${nativeFilesSeq}`;
+    nativeFilesPending.set(id, { resolve, reject });
+    window.VaultKeyFiles.postMessage(JSON.stringify({ id, op, ...args }));
+  });
+}
+
+// ---- Helpers ----------------------------------------------------------------------------------
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+function backupFileName() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `vaultkey-backup-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${BACKUP_FILE_EXTENSION}`;
+}
+
+function showBackupMessage(id, message) {
+  const el = backupEl(id);
+  el.textContent = message || '';
+  el.classList.toggle('hidden', !message);
+}
+
+function downloadBackupText(fileName, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  link.className = 'hidden';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+function isValidBackupPayload(payload) {
+  return Boolean(payload) && Array.isArray(payload.items) &&
+    payload.items.every((item) => item && typeof item === 'object' && typeof item.id === 'string');
+}
+
+// ---- Modal state ------------------------------------------------------------------------------
+
+function setBackupTab(tab) {
+  document.querySelectorAll('[data-backup-tab]').forEach((btn) => {
+    const active = btn.dataset.backupTab === tab;
+    btn.setAttribute('aria-selected', String(active));
+    btn.classList.toggle('bg-white', active);
+    btn.classList.toggle('text-slate-900', active);
+    btn.classList.toggle('shadow-sm', active);
+    btn.classList.toggle('text-slate-500', !active);
+    btn.classList.toggle('hover:text-slate-700', !active);
+  });
+  backupEl('backup-pane').classList.toggle('hidden', tab !== 'backup');
+  backupEl('restore-pane').classList.toggle('hidden', tab !== 'restore');
+  showBackupMessage('backup-error', '');
+  showBackupMessage('restore-error', '');
+}
+
+function resetRestoreConfirm() {
+  restorePayload = null;
+  backupEl('restore-confirm').classList.add('hidden');
+  backupEl('restore-cancel-btn').classList.add('hidden');
+  backupEl('restore-pass').disabled = false;
+  backupEl('restore-choose-btn').disabled = false;
+  const btn = backupEl('restore-btn');
+  btn.textContent = 'Unlock backup';
+  btn.classList.remove('bg-rose-600', 'hover:bg-rose-700');
+  btn.classList.add('bg-indigo-600', 'hover:bg-indigo-700');
+}
+
+function resetRestoreFile() {
+  restoreEnvelope = null;
+  backupEl('restore-file-name').textContent = 'Choose backup file';
+  backupEl('restore-file-meta').textContent = `A ${BACKUP_FILE_EXTENSION} file made with Back up`;
+  backupEl('restore-file-input').value = '';
+}
+
+function openBackupModal(tab = 'backup') {
+  closeSidebar();
+  resetRestoreConfirm();
+  resetRestoreFile();
+  backupModal.querySelectorAll('input[type="password"]').forEach((input) => { input.value = ''; });
+  backupEl('backup-item-count').textContent = plural(items.length, 'item');
+
+  const native = hasNativeFiles();
+  backupEl('backup-save-label').textContent = native ? 'Save to phone' : 'Download backup file';
+  backupEl('backup-share-btn').classList.toggle('hidden', !native);
+  backupEl('backup-share-btn').classList.toggle('inline-flex', native);
+
+  setBackupTab(tab);
+  openModal(backupModal);
+  if (!backupCryptoAvailable()) {
+    showBackupMessage('backup-error', 'Encrypted backups need a secure page (https). Open VaultKey from its https address.');
+  }
+}
+
+function setBackupBusy(busy, label) {
+  backupBusy = busy;
+  ['backup-save-btn', 'backup-share-btn', 'restore-btn', 'restore-choose-btn'].forEach((id) => {
+    backupEl(id).disabled = busy;
+  });
+  if (label) backupEl('backup-save-label').textContent = label;
+}
+
+// ---- Back up ----------------------------------------------------------------------------------
+
+async function runBackup(mode) {
+  if (backupBusy) return;
+  showBackupMessage('backup-error', '');
+  const pass = backupEl('backup-pass').value;
+  const confirmPass = backupEl('backup-pass-confirm').value;
+  if (!backupCryptoAvailable()) {
+    showBackupMessage('backup-error', 'Encrypted backups need a secure page (https).');
+    return;
+  }
+  if (pass.length < BACKUP_MIN_PASSPHRASE) {
+    showBackupMessage('backup-error', `Use a passphrase of at least ${BACKUP_MIN_PASSPHRASE} characters.`);
+    backupEl('backup-pass').focus();
+    return;
+  }
+  if (pass !== confirmPass) {
+    showBackupMessage('backup-error', 'The two passphrases do not match.');
+    backupEl('backup-pass-confirm').focus();
+    return;
+  }
+
+  const native = hasNativeFiles();
+  const saveLabel = native ? 'Save to phone' : 'Download backup file';
+  setBackupBusy(true, 'Encrypting…');
+  try {
+    const count = items.length;
+    const content = await createBackupFile({ app: 'VaultKey', exportedAt: new Date().toISOString(), items }, pass);
+    const fileName = backupFileName();
+    let done = true;
+    if (native) {
+      backupEl('backup-save-label').textContent = mode === 'share' ? 'Sharing…' : 'Saving…';
+      const result = await callNativeFiles(mode, { fileName, content });
+      done = Boolean(result && result.done);
+    } else {
+      downloadBackupText(fileName, content);
+    }
+    if (done) {
+      closeModal(backupModal);
+      showToast(mode === 'share' ? `Backup of ${plural(count, 'item')} shared` : `Backup of ${plural(count, 'item')} saved`);
+    }
+  } catch (err) {
+    showBackupMessage('backup-error', err.message || 'The backup could not be created.');
+  } finally {
+    setBackupBusy(false, saveLabel);
+  }
+}
+
+// ---- Restore ----------------------------------------------------------------------------------
+
+function loadRestoreFile(fileName, text) {
+  resetRestoreConfirm();
+  showBackupMessage('restore-error', '');
+  try {
+    restoreEnvelope = parseBackupFile(text);
+  } catch (err) {
+    resetRestoreFile();
+    showBackupMessage('restore-error', `${fileName || 'That file'}: ${err.message}`);
+    return;
+  }
+  const created = new Date(restoreEnvelope.createdAt);
+  const when = Number.isNaN(created.getTime())
+    ? ''
+    : ` · backed up ${created.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}, ${created.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+  const count = Number.isInteger(restoreEnvelope.itemCount) ? plural(restoreEnvelope.itemCount, 'item') : 'Encrypted backup';
+  backupEl('restore-file-name').textContent = fileName || 'Backup file';
+  backupEl('restore-file-meta').textContent = `${count}${when}`;
+  backupEl('restore-pass').focus();
+}
+
+async function chooseRestoreFile() {
+  if (backupBusy) return;
+  if (!hasNativeFiles()) {
+    backupEl('restore-file-input').click();
+    return;
+  }
+  setBackupBusy(true);
+  try {
+    const picked = await callNativeFiles('pick', {});
+    if (picked) loadRestoreFile(picked.fileName, picked.content);
+  } catch (err) {
+    showBackupMessage('restore-error', err.message || 'The file could not be opened.');
+  } finally {
+    setBackupBusy(false);
+  }
+}
+
+async function unlockRestore() {
+  showBackupMessage('restore-error', '');
+  if (!restoreEnvelope) {
+    showBackupMessage('restore-error', 'Choose a backup file first.');
+    return;
+  }
+  const pass = backupEl('restore-pass').value;
+  if (!pass) {
+    showBackupMessage('restore-error', 'Enter the passphrase used for this backup.');
+    backupEl('restore-pass').focus();
+    return;
+  }
+  if (!backupCryptoAvailable()) {
+    showBackupMessage('restore-error', 'Encrypted backups need a secure page (https).');
+    return;
+  }
+
+  const btn = backupEl('restore-btn');
+  setBackupBusy(true);
+  btn.textContent = 'Unlocking…';
+  let payload = null;
+  try {
+    payload = await openBackupFile(restoreEnvelope, pass);
+  } finally {
+    setBackupBusy(false);
+    btn.textContent = 'Unlock backup';
+  }
+  if (!payload) {
+    showBackupMessage('restore-error', 'Wrong passphrase, or the file is damaged.');
+    backupEl('restore-pass').select();
+    return;
+  }
+  if (!isValidBackupPayload(payload)) {
+    showBackupMessage('restore-error', 'This backup does not contain VaultKey items.');
+    return;
+  }
+
+  restorePayload = payload;
+  backupEl('restore-confirm-text').textContent =
+    `Replace the ${plural(items.length, 'item')} on this device with the ${plural(payload.items.length, 'item')} in this backup? This cannot be undone.`;
+  backupEl('restore-confirm').classList.remove('hidden');
+  backupEl('restore-cancel-btn').classList.remove('hidden');
+  backupEl('restore-pass').disabled = true;
+  backupEl('restore-choose-btn').disabled = true;
+  btn.textContent = 'Replace vault';
+  btn.classList.remove('bg-indigo-600', 'hover:bg-indigo-700');
+  btn.classList.add('bg-rose-600', 'hover:bg-rose-700');
+}
+
+function applyRestore() {
+  const restored = restorePayload.items.map((item) => ({ ...item }));
+  setItems(restored);
+  revealedSecrets.clear();
+  saveItems();
+  renderVault();
+  closeModal(backupModal);
+  showToast(`Restored ${plural(restored.length, 'item')} from backup`);
+}
+
+// ---- Events -----------------------------------------------------------------------------------
+
+function bindBackupEvents() {
+  backupEl('open-backup-btn').addEventListener('click', () => openBackupModal('backup'));
+
+  document.querySelectorAll('[data-backup-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!backupBusy) setBackupTab(btn.dataset.backupTab);
+    });
+  });
+
+  backupEl('backup-pane').addEventListener('submit', (e) => {
+    e.preventDefault();
+    runBackup('save');
+  });
+
+  backupEl('backup-share-btn').addEventListener('click', () => runBackup('share'));
+
+  backupEl('restore-choose-btn').addEventListener('click', chooseRestoreFile);
+
+  backupEl('restore-file-input').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    if (file.size > BACKUP_MAX_FILE_BYTES) {
+      resetRestoreFile();
+      showBackupMessage('restore-error', `${file.name}: this file is too large to be a VaultKey backup.`);
+      return;
+    }
+    loadRestoreFile(file.name, await file.text());
+  });
+
+  backupEl('restore-pane').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (backupBusy) return;
+    if (restorePayload) applyRestore();
+    else unlockRestore();
+  });
+
+  backupEl('restore-cancel-btn').addEventListener('click', () => {
+    resetRestoreConfirm();
+    backupEl('restore-pass').focus();
+  });
+}
+
 // ── ui/events.js ──────────────────────────────────────────────────────────
 /**
  * Wires every UI event listener. Called once from main.js.
@@ -4078,14 +4815,38 @@ function bindEvents() {
       populateGroupSuggestions();
       return;
     }
+    if (e.target.closest('[data-new-group]')) {
+      openGroupPicker('', true);
+      return;
+    }
     const chip = e.target.closest('[data-pick-group]');
     if (!chip) return;
     fieldGroup.value = chip.dataset.pickGroup;
-    autofillUrlFromGroup();
+    fieldGroup.dispatchEvent(new Event('input'));
   });
 
-  // Typing / picking a group from the suggestion list also fills the URL
-  fieldGroup.addEventListener('input', autofillUrlFromGroup);
+  // Choosing a group (chip or sheet) fills the URL and marks the chosen chip
+  fieldGroup.addEventListener('input', () => {
+    autofillUrlFromGroup();
+    populateGroupSuggestions();
+  });
+
+  // Category and Group Name open bottom-sheet pickers (ui/picker-sheet.js)
+  fieldCategoryBtn.addEventListener('click', openCategoryPicker);
+
+  fieldGroup.addEventListener('click', () => openGroupPicker());
+
+  // Keyboard: Enter / Space / ↓ open the Group sheet; typing a letter opens it with that letter
+  fieldGroup.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      openGroupPicker();
+    } else if (e.key.length === 1) {
+      e.preventDefault();
+      openGroupPicker(e.key);
+    }
+  });
 
   fieldGroup.addEventListener('change', autofillUrlFromGroup);
 
@@ -4437,28 +5198,6 @@ function bindEvents() {
     cb.addEventListener('change', () => ensureAtLeastOneOption(cb));
   });
 
-  // Reset Demo Vault
-  document.getElementById('reset-demo-btn').addEventListener('click', () => {
-    setItems(DEFAULT_ITEMS.map((item) => ({ ...item })));
-    collapsedGroups.clear();
-    setCollapsedCategories(new Set(DEFAULT_COLLAPSED_CATEGORIES));
-    revealedSecrets.clear();
-    setActiveFilter('all');
-    setActiveScope('all');
-    saveScope();
-    setViewMode('grouped');
-    setSearchQuery('');
-    searchInput.value = '';
-    clearSearchBtn.classList.add('hidden');
-    saveItems();
-    saveCollapsedGroups();
-    saveCollapsedCategories();
-    saveViewMode();
-    renderVault();
-    closeSidebar();
-    showToast('Demo vault restored');
-  });
-
   // Close Modals
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -4467,7 +5206,7 @@ function bindEvents() {
     });
   });
 
-  [itemModal, generatorModal, deleteModal].forEach((modal) => {
+  [itemModal, generatorModal, deleteModal, backupModal].forEach((modal) => {
     modal.addEventListener('click', (e) => {
       if (e.target === modal) closeModal(modal);
     });
@@ -4490,6 +5229,8 @@ function bindEvents() {
 
 initTheme();
 bindEvents();
+bindBackupEvents();
+bindPickerSheet();
 loadState();
 
 renderVault();

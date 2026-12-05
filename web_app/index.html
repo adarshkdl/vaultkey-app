@@ -256,7 +256,7 @@
         </div>
       </nav>
 
-      <!-- Sidebar Footer: Theme, Password Generator & Reset Demo -->
+      <!-- Sidebar Footer: Theme, Password Generator, Backup & Restore -->
       <div class="p-4 border-t border-slate-800 space-y-3 shrink-0">
         <!-- Theme: Light / Dark / Auto (by time of day) — src/js/ui/theme.js -->
         <div>
@@ -299,17 +299,18 @@
           <span>Password Generator</span>
         </button>
 
-        <div class="px-1 flex items-center justify-between text-[11px] text-slate-400">
-          <span>Local browser demo</span>
-          <button
-            id="reset-demo-btn"
-            type="button"
-            class="text-slate-400 hover:text-white underline underline-offset-2 transition-colors"
-            title="Restore default demo entries"
-          >
-            Reset demo
-          </button>
-        </div>
+        <button
+          id="open-backup-btn"
+          type="button"
+          class="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800/70 hover:bg-slate-800 border border-slate-800 text-slate-200 hover:text-white font-semibold text-sm transition-colors"
+        >
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 7v10c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5V7M4 7c0 2 3.6 3.5 8 3.5S20 9 20 7M4 7c0-2 3.6-3.5 8-3.5S20 5 20 7m-8 6.5v4m0 0l-2-2m2 2l2-2" />
+          </svg>
+          <span>Backup &amp; Restore</span>
+        </button>
+
+        <p class="px-1 text-[11px] text-slate-400">Stored only on this device</p>
       </div>
     </aside>
 
@@ -476,7 +477,7 @@
 
         <!-- Subtle Footer Note -->
         <footer class="mt-10 pt-5 border-t border-slate-200/70 text-center text-xs text-slate-400">
-          VaultKey UI Demo — Items, view preferences, and group states are stored locally in your browser's <span class="font-mono text-slate-500">localStorage</span>. Do not store real sensitive credentials here.
+          VaultKey keeps your items only on this device. Use <span class="font-semibold text-slate-500">Backup &amp; Restore</span> in the menu to save an encrypted copy elsewhere.
         </footer>
       </main>
     </div>
@@ -629,16 +630,23 @@
           </div>
         </div>
 
-        <!-- Category & Group Name Row -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <!-- Category & Group Name Row (the Group Name field can be hidden: SHOW_GROUP_FIELD in item-form.js) -->
+        <div id="category-group-row" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label for="field-category" class="block text-xs font-semibold text-slate-700 mb-1.5">
+            <label for="field-category-btn" class="block text-xs font-semibold text-slate-700 mb-1.5">
               Category <span class="text-rose-500">*</span>
             </label>
-            <select
-              id="field-category"
-              class="vk-select w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-200 bg-white focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 text-sm leading-5 outline-none transition-all cursor-pointer"
+            <!-- Opens the Category bottom sheet (src/js/ui/picker-sheet.js); the hidden select keeps the value -->
+            <button
+              id="field-category-btn"
+              type="button"
+              aria-haspopup="dialog"
+              class="vk-picker w-full flex items-center gap-2.5 pl-3 pr-10 py-2 rounded-xl border border-slate-200 bg-white focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 text-left outline-none transition-all cursor-pointer"
             >
+              <span id="field-category-icon" class="w-6 h-6 shrink-0 flex items-center justify-center"></span>
+              <span id="field-category-label" class="flex-1 min-w-0 truncate text-base sm:text-sm leading-6 text-slate-800">Web Logins</span>
+            </button>
+            <select id="field-category" class="hidden" tabindex="-1" aria-hidden="true">
               <option value="Social Media">Social Media</option>
               <option value="Banking / Finance">Banking / Finance</option>
               <option value="ID Proofs">ID Proofs</option>
@@ -650,24 +658,26 @@
               <option value="Database Connections">Database Connections</option>
             </select>
           </div>
-          <div>
+          <div id="group-field-wrap">
             <label for="field-group" class="block text-xs font-semibold text-slate-700 mb-1.5">
               Group Name <span class="text-rose-500">*</span>
             </label>
+            <!-- Read-only: tapping opens the Group Name bottom sheet, where a new name can be typed -->
             <input
               id="field-group"
               type="text"
-              list="existing-groups-list"
-              required
-              placeholder="e.g., Gmail, ATM Cards"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 text-sm outline-none transition-all"
+              readonly
+              aria-haspopup="dialog"
+              autocomplete="off"
+              placeholder="Choose or type a group"
+              class="vk-picker w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-200 bg-white focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 text-sm outline-none transition-all cursor-pointer"
             />
-            <datalist id="existing-groups-list"></datalist>
           </div>
         </div>
 
         <!-- Quick-Pick Existing Group Chips (Scoped to Selected Category) -->
         <div id="group-chips-wrapper" class="space-y-1.5">
+          <p id="group-chips-heading" class="hidden text-xs font-semibold text-slate-700">Group Name <span class="text-rose-500">*</span></p>
           <span id="group-chips-label" class="text-[11px] font-medium text-slate-400">Quick-pick existing group:</span>
           <div id="group-chips" class="flex flex-wrap gap-1.5"></div>
         </div>
@@ -1778,6 +1788,205 @@
           Delete
         </button>
       </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 4: BACKUP & RESTORE (encrypted backup file) — src/js/ui/backup.js -->
+  <!-- ===================================================================== -->
+  <div
+    id="backup-modal"
+    class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-900/55 backdrop-blur-xs"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="backup-modal-title"
+  >
+    <div class="bg-white w-full max-w-md max-h-[92vh] overflow-y-auto rounded-2xl shadow-2xl border border-slate-200">
+      <div class="flex items-center justify-between gap-3 px-6 pt-5 pb-4 border-b border-slate-100">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+            </svg>
+          </div>
+          <div class="min-w-0">
+            <h2 id="backup-modal-title" class="text-lg font-bold text-slate-900">Backup &amp; Restore</h2>
+            <p class="text-xs text-slate-500">Encrypted backup file, locked with your passphrase</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          data-close-modal="backup-modal"
+          class="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+          aria-label="Close"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="px-6 pt-4">
+        <div class="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100" role="tablist" aria-label="Backup or restore">
+          <button type="button" role="tab" data-backup-tab="backup" class="px-3 py-2 rounded-lg text-sm font-semibold transition-colors">Back up</button>
+          <button type="button" role="tab" data-backup-tab="restore" class="px-3 py-2 rounded-lg text-sm font-semibold transition-colors">Restore</button>
+        </div>
+      </div>
+
+      <!-- Back up -->
+      <form id="backup-pane" class="px-6 pt-4 pb-6 space-y-3.5" novalidate>
+        <p class="text-sm text-slate-600">
+          Saves all <span id="backup-item-count" class="font-semibold text-slate-900">0 items</span> into one encrypted
+          file. Keep it somewhere safe (Google Drive, email, a computer) and use <span class="font-semibold">Restore</span> to load it on this or another device.
+        </p>
+        <div>
+          <label for="backup-pass" class="block text-xs font-semibold text-slate-700 mb-1.5">Backup passphrase</label>
+          <input
+            id="backup-pass"
+            type="password"
+            autocomplete="new-password"
+            placeholder="At least 8 characters"
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 text-sm outline-none transition-all"
+          />
+        </div>
+        <div>
+          <label for="backup-pass-confirm" class="block text-xs font-semibold text-slate-700 mb-1.5">Confirm passphrase</label>
+          <input
+            id="backup-pass-confirm"
+            type="password"
+            autocomplete="new-password"
+            placeholder="Type it again"
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 text-sm outline-none transition-all"
+          />
+        </div>
+        <div class="flex gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+          <svg class="w-4 h-4 shrink-0 mt-px" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+          </svg>
+          <span>Remember this passphrase. Without it the backup cannot be opened &mdash; it cannot be reset or recovered.</span>
+        </div>
+        <p id="backup-error" class="hidden text-sm font-medium text-rose-600" role="alert"></p>
+        <div class="flex flex-col sm:flex-row gap-2.5 pt-1">
+          <button
+            id="backup-save-btn"
+            type="submit"
+            class="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-sm transition-colors disabled:opacity-60"
+          >
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0 0l-4-4m4 4l4-4" />
+            </svg>
+            <span id="backup-save-label">Download backup file</span>
+          </button>
+          <button
+            id="backup-share-btn"
+            type="button"
+            class="hidden flex-1 items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-sm font-semibold transition-colors disabled:opacity-60"
+          >
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8.68 13.34a3 3 0 100-2.68m0 2.68l6.64 3.32m-6.64-6l6.64-3.32m0 9.32a3 3 0 105.37 2.68 3 3 0 00-5.37-2.68zm0-9.32a3 3 0 105.37-2.68 3 3 0 00-5.37 2.68z" />
+            </svg>
+            <span>Share</span>
+          </button>
+        </div>
+      </form>
+
+      <!-- Restore -->
+      <form id="restore-pane" class="hidden px-6 pt-4 pb-6 space-y-3.5" novalidate>
+        <p class="text-sm text-slate-600">
+          Opens a VaultKey backup file and <span class="font-semibold">replaces</span> the items on this device with the ones in the file.
+        </p>
+        <input id="restore-file-input" type="file" accept=".vkbackup,application/json,application/octet-stream" class="hidden" />
+        <button
+          id="restore-choose-btn"
+          type="button"
+          class="w-full flex items-center gap-3 p-3.5 rounded-xl border-2 border-dashed border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/50 text-left transition-colors"
+        >
+          <span class="w-9 h-9 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 13h6m-3-3v6m5 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.59a1 1 0 01.7.29l5.42 5.42a1 1 0 01.29.7V19a2 2 0 01-2 2z" />
+            </svg>
+          </span>
+          <span class="min-w-0">
+            <span id="restore-file-name" class="block text-sm font-semibold text-slate-800 truncate">Choose backup file</span>
+            <span id="restore-file-meta" class="block text-xs text-slate-500 truncate">A .vkbackup file made with Back up</span>
+          </span>
+        </button>
+        <div>
+          <label for="restore-pass" class="block text-xs font-semibold text-slate-700 mb-1.5">Backup passphrase</label>
+          <input
+            id="restore-pass"
+            type="password"
+            autocomplete="current-password"
+            placeholder="The passphrase used for this backup"
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 text-sm outline-none transition-all"
+          />
+        </div>
+        <p id="restore-error" class="hidden text-sm font-medium text-rose-600" role="alert"></p>
+        <div id="restore-confirm" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800">
+          <span id="restore-confirm-text"></span>
+        </div>
+        <div class="flex justify-end gap-2.5 pt-1">
+          <button
+            id="restore-cancel-btn"
+            type="button"
+            class="hidden px-4 py-2.5 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-100 transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            id="restore-btn"
+            type="submit"
+            class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-sm transition-colors disabled:opacity-60"
+          >
+            Unlock backup
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- PICKER BOTTOM SHEET (Category / Group Name) — src/js/ui/picker-sheet.js -->
+  <!-- ===================================================================== -->
+  <div
+    id="picker-sheet"
+    class="fixed inset-0 z-[60] hidden items-end sm:items-center justify-center sm:p-4 bg-slate-900/55 backdrop-blur-xs"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="picker-sheet-title"
+  >
+    <div class="vk-sheet bg-white w-full sm:max-w-md max-h-[85vh] sm:max-h-[80vh] flex flex-col rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200">
+      <div class="sm:hidden flex justify-center pt-2.5" aria-hidden="true">
+        <span class="w-10 h-1.5 rounded-full bg-slate-300"></span>
+      </div>
+      <div class="flex items-center justify-between gap-3 px-5 pt-2 sm:pt-5 pb-3">
+        <h2 id="picker-sheet-title" class="text-base font-bold text-slate-900">Choose</h2>
+        <button
+          type="button"
+          data-picker-close
+          class="p-2 -mr-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+          aria-label="Close"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+      <div id="picker-search-wrap" class="hidden px-5 pb-2">
+        <div class="relative">
+          <svg class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
+          </svg>
+          <input
+            id="picker-search"
+            type="text"
+            autocomplete="off"
+            enterkeyhint="done"
+            class="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 text-sm outline-none transition-all"
+          />
+        </div>
+      </div>
+      <div id="picker-list" class="vk-sheet-list flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pb-3" role="listbox"></div>
     </div>
   </div>
 

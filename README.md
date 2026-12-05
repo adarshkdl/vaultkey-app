@@ -25,7 +25,7 @@ git clone https://github.com/adarshkdl/vaultkey-web.git "Password Manager"
 
 ```
 lib/main.dart             Flutter shell: WebView, Android back button, clipboard bridge,
-                          external links, status bar / safe area
+                          external links, status bar / safe area, backup file save / share / pick
 web_app/                  Copy of the built web app (index.html, dist/, assets/) — generated
 tool/sync_web_app.sh      Copies the built web app in from ../Password Manager
 tool/build_web.sh         Produces build/web (static web version)
@@ -63,8 +63,15 @@ App icons: edit `branding/app_icon.png` / `branding/app_icon_foreground.png`, th
 
 ## Notes
 
-- Vault data is stored on each device (WebView storage on phones, browser storage on the web);
-  devices do not sync with each other.
+- Vault data is stored on each device (the app's private WebView storage on phones, browser
+  storage on the web); devices do not sync with each other.
+- **Backup & Restore** (in the menu) exports the vault as an encrypted `.vkbackup` file, locked with
+  a passphrase you choose. On the phone, **Save to phone** stores it via the system save dialog and
+  **Share** sends it to Drive, email, WhatsApp, etc. **Restore** picks a backup file, asks for its
+  passphrase and replaces the vault on this device. The passphrase cannot be recovered.
 - Data is stored unencrypted on the device, as in the web app. A master password with encryption
   can be added later.
-- Uninstalling the app (or clearing its storage) deletes the vault on that phone.
+- Uninstalling the app (or clearing its storage) deletes the vault on that phone — keep a recent
+  backup file somewhere off the phone.
+- When updating a test build over USB, use `adb install -r` (keeps data); `flutter install`
+  uninstalls first and wipes the vault.

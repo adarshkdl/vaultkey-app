@@ -2,18 +2,32 @@
 //
 // Runs the VaultKey web app (bundled offline in web_app/) inside a native WebView and adds the
 // things a phone app needs: Android back-button handling, the system clipboard for copy buttons,
-// opening website links in the browser, and status-bar / safe-area styling that follows the web
-// app's Light / Dark / Auto theme (reported over the VaultKeyTheme channel).
+// opening website links in the browser, status-bar / safe-area styling that follows the web
+// app's Light / Dark / Auto theme (reported over the VaultKeyTheme channel), and saving, sharing
+// and opening encrypted backup files for Backup & Restore (the VaultKeyFiles channel).
 // The web app itself is unchanged; see tool/sync_web_app.sh for how it is copied in.
 
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 const _entryAsset = 'web_app/index.html';
+
+/// Backup files are small JSON; anything much bigger is not a VaultKey backup.
+const _maxBackupFileBytes = 20 * 1024 * 1024;
+
+/// A file-request failure whose message is shown to the user as-is.
+class _FileRequestError implements Exception {
+  const _FileRequestError(this.message);
+
+  final String message;
+}
 
 /// Shell colours per theme, matching the web app's top bar and page background
 /// (light: white / Tailwind slate-50; dark: DARK_SURFACE / DARK_PAGE in its tailwind.config.js).
@@ -135,7 +149,7 @@ class _VaultScreenState extends State<VaultScreen> {
   /// Android back button: close an open dialog / the menu first; returns true if it did.
   static const _backJs = r'''
 (() => {
-  const modalOpen = ['item-modal', 'generator-modal', 'delete-modal']
+  const modalOpen = ['item-modal', 'generator-modal', 'delete-modal', 'backup-modal', 'picker-sheet']
     .some((id) => { const m = document.getElementById(id); return m && !m.classList.contains('hidden'); });
   const sidebar = document.getElementById('sidebar');
   const menuOpen = sidebar && window.innerWidth < 1024 && !sidebar.classList.contains('-translate-x-full');
@@ -173,6 +187,13 @@ class _VaultScreenState extends State<VaultScreen> {
           _applyTheme(dark: message.message == 'dark');
         },
       )
+      // Backup & Restore (src/js/ui/backup.js in the web app): save / share / pick a backup file.
+      ..addJavaScriptChannel(
+        'VaultKeyFiles',
+        onMessageReceived: (message) {
+          unawaited(_handleFileRequest(message.message));
+        },
+      )
       ..setNavigationDelegate(
         NavigationDelegate(
           onNavigationRequest: (request) {
@@ -204,6 +225,78 @@ class _VaultScreenState extends State<VaultScreen> {
     final uri = Uri.tryParse(url);
     if (uri == null) return;
     await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  /// Handles a { id, op, ... } request from the web app and answers through
+  /// window.__vaultKeyFilesReply(id, { ok, result } | { ok: false, message }).
+  Future<void> _handleFileRequest(String raw) async {
+    final Object? id;
+    final Map<String, dynamic> request;
+    try {
+      request = jsonDecode(raw) as Map<String, dynamic>;
+      id = request['id'];
+    } catch (_) {
+      return;
+    }
+
+    Map<String, Object?> reply;
+    try {
+      final result = await switch (request['op']) {
+        'save' => _saveBackupFile(request),
+        'share' => _shareBackupFile(request),
+        'pick' => _pickBackupFile(),
+        final op => throw _FileRequestError('Unknown file request: $op'),
+      };
+      reply = {'ok': true, 'result': result};
+    } on _FileRequestError catch (e) {
+      reply = {'ok': false, 'message': e.message};
+    } on PlatformException catch (e) {
+      reply = {'ok': false, 'message': e.message ?? e.code};
+    } catch (e) {
+      reply = {'ok': false, 'message': 'Something went wrong: $e'};
+    }
+    if (!mounted) return;
+    await _controller.runJavaScript(
+      'window.__vaultKeyFilesReply && window.__vaultKeyFilesReply(${jsonEncode(id)}, ${jsonEncode(reply)});',
+    );
+  }
+
+  /// Lets the user choose where to save the backup (Android's save dialog / iOS Files).
+  Future<Map<String, Object?>> _saveBackupFile(Map<String, dynamic> request) async {
+    final uri = await FilePicker.saveFile(
+      fileName: request['fileName'] as String,
+      bytes: utf8.encode(request['content'] as String),
+      dialogTitle: 'Save VaultKey backup',
+    );
+    return {'done': uri != null};
+  }
+
+  /// Opens the share sheet (Drive, Gmail, WhatsApp, Nearby Share…) with the backup file.
+  Future<Map<String, Object?>> _shareBackupFile(Map<String, dynamic> request) async {
+    final box = context.findRenderObject() as RenderBox?;
+    final result = await SharePlus.instance.share(
+      ShareParams(
+        files: [XFile.fromData(utf8.encode(request['content'] as String), mimeType: 'application/octet-stream')],
+        fileNameOverrides: [request['fileName'] as String],
+        subject: 'VaultKey backup',
+        // Required on iPad, where the share sheet is a popover.
+        sharePositionOrigin: box == null ? null : box.localToGlobal(Offset.zero) & box.size,
+      ),
+    );
+    // Some Android targets cannot report the outcome (unavailable); treat that as shared.
+    return {'done': result.status != ShareResultStatus.dismissed};
+  }
+
+  /// Lets the user pick a backup file; returns null if they cancel.
+  Future<Map<String, Object?>?> _pickBackupFile() async {
+    final file = await FilePicker.pickFile(dialogTitle: 'Choose VaultKey backup');
+    if (file == null) return null;
+    final length = file.lengthSync() ?? await file.length();
+    if (length != null && length > _maxBackupFileBytes) {
+      throw _FileRequestError('${file.name}: this file is too large to be a VaultKey backup.');
+    }
+    final bytes = await file.readAsBytes();
+    return {'fileName': file.name, 'content': utf8.decode(bytes, allowMalformed: true)};
   }
 
   Future<void> _handleBack() async {
