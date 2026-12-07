@@ -275,7 +275,14 @@ const IFSC_BANK_CODES = {
 
 const IFSC_PATTERN = /^[A-Z]{4}0[A-Z0-9]{6}$/;
 
+// `icon` (optional): icon file in the set's folder when it isn't <id>.svg.
+// iCoPS environments: matched only by their exact names (optionally prefixed "iCoPS") or their
+// own addresses, so a title like "Dev server" doesn't pick up the iCoPS icon.
 const WEB_BRANDS = [
+  { id: 'icops-live', name: 'Live', icon: 'icops.png', match: /^(icops\s*)?live$/, domains: ['icops.keralapolice.gov.in'] },
+  { id: 'icops-qa', name: 'QA', icon: 'icops.png', match: /^(icops\s*)?qa$/, domains: ['casqa.ns.keralapolice.gov.in'] },
+  { id: 'icops-staging', name: 'Staging', icon: 'icops.png', match: /^(icops\s*)?staging$/, domains: ['casstaging.ns.keralapolice.gov.in'] },
+  { id: 'icops-dev', name: 'Dev', icon: 'icops.png', match: /^(icops\s*)?dev$/, domains: ['casdev.ns.keralapolice.gov.in'] },
   { id: 'github', name: 'GitHub', match: /git\s*hub/, domains: ['github.com'] },
   { id: 'gitlab', name: 'GitLab', match: /git\s*lab/, domains: ['gitlab.com'] },
   { id: 'bitbucket', name: 'Bitbucket', match: /bitbucket/, domains: ['bitbucket.org'] },
@@ -459,6 +466,8 @@ const BRAND_LOGIN_URLS = {
   keralagramin: 'https://keralagbank.com', dhanlaxmi: 'https://www.dhanbank.com', csb: 'https://www.csb.co.in',
   hsbc: 'https://www.hsbc.co.in', googlepay: 'https://pay.google.com',
   // Web logins
+  'icops-live': 'https://icops.keralapolice.gov.in', 'icops-qa': 'https://casqa.ns.keralapolice.gov.in',
+  'icops-staging': 'https://casstaging.ns.keralapolice.gov.in', 'icops-dev': 'http://casdev.ns.keralapolice.gov.in',
   github: 'https://github.com', gitlab: 'https://gitlab.com', bitbucket: 'https://bitbucket.org',
   docker: 'https://hub.docker.com', grafana: 'https://grafana.com', sonarqube: 'https://sonarcloud.io',
   figma: 'https://www.figma.com', notion: 'https://www.notion.so', slack: 'https://slack.com/signin',
@@ -1742,6 +1751,11 @@ function getBrand(category, item = {}) {
   return result;
 }
 
+/** Icon path for a brand in a set: its own `icon` file if it has one, otherwise <id>.svg. */
+function getBrandIconSrc(set, brand) {
+  return `${set.dir}${brand.icon || `${brand.id}.svg`}`;
+}
+
 function resolveBrand(set, item) {
 
   const byText = (text) => {
@@ -1762,7 +1776,7 @@ function resolveBrand(set, item) {
     byDomain(formatDomain(item.url)) ||
     byDomain(emailDomain) ||
     byText(item.title);
-  return brand ? { ...brand, src: `${set.dir}${brand.id}.svg` } : null;
+  return brand ? { ...brand, src: getBrandIconSrc(set, brand) } : null;
 }
 
 /** A group shows a brand logo only if its name is a brand, or every item agrees on one. */
@@ -3796,7 +3810,7 @@ function populateGroupSuggestions() {
   const suggestions = set && GROUP_SUGGESTION_CATEGORIES.includes(category)
     ? set.brands
       .filter((b) => !usedBrandIds.has(b.id) && !seen.has(normalizeKey(b.name)))
-      .map((b) => ({ name: b.name, src: `${set.dir}${b.id}.svg`, existing: false }))
+      .map((b) => ({ name: b.name, src: getBrandIconSrc(set, b), existing: false }))
     : [];
 
   const all = [
