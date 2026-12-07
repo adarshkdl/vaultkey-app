@@ -22,7 +22,9 @@ done
 
 rm -rf "$DEST"
 mkdir -p "$DEST/dist"
-cp "$SRC/vaultkey_password_manager.html" "$DEST/index.html"
+# The web build adds ?v=<hash> to its script / stylesheet links for browser caching; the app
+# loads them from its own assets, so use the plain paths.
+sed -E 's#(dist/vaultkey\.(js|css))\?v=[0-9a-f]+#\1#g' "$SRC/vaultkey_password_manager.html" > "$DEST/index.html"
 cp "$SRC/dist/vaultkey.js" "$SRC/dist/vaultkey.css" "$DEST/dist/"
 cp -R "$SRC/assets" "$DEST/assets"
 
